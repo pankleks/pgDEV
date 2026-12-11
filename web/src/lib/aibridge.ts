@@ -6,7 +6,8 @@
 // to run. Everything is injected, so the reducer is unit-testable without the UI
 // or Monaco.
 
-import type { AiActiveResult, AiResultGrid, AiResultMessage, AiTabList } from '../types'
+import type { AiActiveResult, AiResultGrid, AiResultMessage, AiTabList, ConnectionConfig } from '../types'
+import { dynamicTarget, type DynamicConnections } from './connectionprofile'
 
 export const AI_TAB_TITLE = 'AI'
 
@@ -95,6 +96,14 @@ export interface AiBridgeDeps {
   insertAtCursor(sql: string): boolean
   /** The tab's last result state, or null when nothing has been run in it. */
   activeResult(tabKey: string): AiTabResultView | null
+  /** Settings → AI agent → Dynamic connections. */
+  dynamicConnections(): DynamicConnections
+  /** The open connection's `user@host:port/database` label and write mode. */
+  openConnection(): { id: string | null; label: string; agentWrite: boolean }
+  /** True while any tab runs a query, pages, or holds an open transaction. */
+  databaseBusy(): boolean
+  /** Open `config` in the window without saving it; rejects with the reason. */
+  connect(config: ConnectionConfig & { name: string }): Promise<{ pgVersion: string; agentWrite: boolean }>
 }
 
 function text(value: unknown): string {
@@ -269,6 +278,24 @@ export async function applyBridgeAction(deps: AiBridgeDeps, action: BridgeAction
       }
       deps.closeTab(tab.key)
       return { closed: tab.key, activeKey: bridgeActiveKey(deps) }
+    }
+
+    case 'connect': {
+      const config = dynamicTarget(deps.dynamicConnections(), args)
+      const label = `${config.user}@${config.host}:${config.port}/${config.database}`
+      const name = `AI: ${config.host}:${config.port}/${config.database}`
+      const agentWrite = config.agentWrite === true
+      const open = deps.openConnection()
+      if (open.id && open.label === label && open.agentWrite === agentWrite) {
+        return { connected: true, alreadyOpen: true, connection: label, agentWrite }
+      }
+      // Switching drops results and rolls back transactions; the user is not
+      // asked through the agent, so any live work is a refusal.
+      if (deps.databaseBusy()) {
+        throw new Error('Refused: pgDEV has a running query or an open transaction. Ask the user to finish it, then connect again.')
+      }
+      const opened = await deps.connect({ ...config, name })
+      return { connected: true, alreadyOpen: false, connection: label, pgVersion: opened.pgVersion, agentWrite: opened.agentWrite }
     }
 
     case 'show-result': {

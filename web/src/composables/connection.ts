@@ -2,7 +2,7 @@ import { createState } from '../lib/state.svelte'
 import { api } from '../api'
 import type { ConnectionConfig } from '../types'
 import { saveConnections, storageReady } from '../lib/storage'
-import { configOf, duplicateName, migrateProfiles, profileName, type ProfileConfig, type SavedConnection } from '../lib/connectionprofile'
+import { configOf, duplicateName, migrateProfiles, profileName, sanitizeDynamic, type DynamicConnections, type ProfileConfig, type SavedConnection } from '../lib/connectionprofile'
 export type { SavedConnection } from '../lib/connectionprofile'
 import { useSchema } from './schema'
 import { useSettings } from './settings'
@@ -24,6 +24,10 @@ const state = createState({
 })
 
 const savedConnections = createState<SavedConnection[]>([])
+/** Settings → AI agent → Dynamic connections; stored with the profiles so the
+ * password gets the same OS-backed encryption. */
+const dynamic = createState<DynamicConnections>(sanitizeDynamic(undefined))
+let dynamicChanged = false
 let lastConnection: ProfileConfig | null = null
 let readyPromise: Promise<void> | null = null
 let locallyChanged = false
@@ -74,7 +78,9 @@ function ensureReady(): Promise<void> {
   if (!readyPromise) {
     readyPromise = storageReady
       .then(({ connections }) => {
-        if (locallyChanged || !connections) return
+        if (!connections) return
+        if (!dynamicChanged) Object.assign(dynamic, sanitizeDynamic(connections.dynamic))
+        if (locallyChanged) return
         savedConnections.splice(0, savedConnections.length, ...parseSavedConnections(connections.saved))
         if (isConnectionConfig(connections.last)) {
           const last = connections.last as ProfileConfig
@@ -85,7 +91,7 @@ function ensureReady(): Promise<void> {
           ? connections.selectedIds.filter((id) => savedConnections.some((entry) => entry.id === id)) : []
         // Persist stable IDs once, including when startup auto-connect is disabled.
         if (JSON.stringify(connections.saved) !== JSON.stringify(savedConnections)) {
-          void saveConnections(savedConnections, lastConnection, state.selectedIds).catch(() => useToast().show('Connection profiles could not be migrated.'))
+          void saveConnections(savedConnections, lastConnection, state.selectedIds, dynamicSnapshot()).catch(() => useToast().show('Connection profiles could not be migrated.'))
         }
       })
       .catch(() => undefined)
@@ -93,11 +99,16 @@ function ensureReady(): Promise<void> {
   return readyPromise
 }
 
+function dynamicSnapshot(): DynamicConnections {
+  return { ...dynamic, hosts: [...dynamic.hosts] }
+}
+
 function persist() {
   const saved = savedConnections.map((connection) => ({ ...connection }))
   const last = lastConnection ? { ...lastConnection } : null
   const selectedIds = [...state.selectedIds]
-  void ensureReady().then(() => saveConnections(saved, last, selectedIds)).catch(() => useToast().show('Connections could not be saved. Check the application data directory.'))
+  const dynamicValue = dynamicSnapshot()
+  void ensureReady().then(() => saveConnections(saved, last, selectedIds, dynamicValue)).catch(() => useToast().show('Connections could not be saved. Check the application data directory.'))
 }
 
 export function useConnection() {
@@ -160,8 +171,10 @@ export function useConnection() {
     persist()
   }
 
-  async function connect(cfg: ProfileConfig, save: boolean, preserveLast = false) {
-    if (state.connecting || state.saving) return
+  /** True when `cfg` is the open connection afterwards; otherwise `state.error`
+   * says why when it failed (a superseded or declined switch leaves it empty). */
+  async function connect(cfg: ProfileConfig, save: boolean, preserveLast = false): Promise<boolean> {
+    if (state.connecting || state.saving) return false
     const attempt = ++connectionAttempt
     state.connecting = true
     state.error = ''
@@ -176,24 +189,24 @@ export function useConnection() {
       const { id, pgVersion, agentWrite } = await api.connect(body)
       if (attempt !== connectionAttempt) {
         await api.disconnect(id).catch(() => {})
-        return
+        return false
       }
       if (prevId && prevId !== id) {
         const { confirmResultRelease } = await import('./results')
         if (attempt !== connectionAttempt || !await confirmResultRelease('Switch connections')) {
           await api.disconnect(id).catch(() => {})
-          return
+          return false
         }
         if (attempt !== connectionAttempt) {
           await api.disconnect(id).catch(() => {})
-          return
+          return false
         }
         // Switching connections from the badge dialog: close the old pool
         // and drop its per-tab results so stale data isn't shown.
         await api.disconnect(prevId).catch(() => {})
         if (attempt !== connectionAttempt) {
           await api.disconnect(id).catch(() => {})
-          return
+          return false
         }
         try {
           const { useResults, multiResults } = await import('./results')
@@ -203,7 +216,7 @@ export function useConnection() {
           // No further awaits follow before the writes, so this closes it.
           if (attempt !== connectionAttempt) {
             await api.disconnect(id).catch(() => {})
-            return
+            return false
           }
           const res = useResults()
           for (const key of Object.keys(res.state.byTab)) if (!multiResults.owns(key)) res.drop(key)
@@ -231,8 +244,10 @@ export function useConnection() {
         persist()
       }
       await useSchema().load(id)
+      return true
     } catch (e) {
       if (attempt === connectionAttempt) state.error = (e as Error).message
+      return false
     } finally {
       if (attempt === connectionAttempt) state.connecting = false
     }
@@ -260,7 +275,7 @@ export function useConnection() {
       locallyChanged = true
       if (lastConnection?.id === profile.id) rememberLast(profile)
       try {
-        await saveConnections(savedConnections, lastConnection, state.selectedIds)
+        await saveConnections(savedConnections, lastConnection, state.selectedIds, dynamicSnapshot())
       } catch {
         savedConnections.splice(0, savedConnections.length, ...previous)
         lastConnection = previousLast
@@ -346,5 +361,16 @@ export function useConnection() {
     useSchema().reset()
   }
 
-  return { state, connect, disconnect, autoConnect, saved, forget, forgetAll, selectProfiles, saveProfile, ready: ensureReady() }
+  function dynamicConnections(): DynamicConnections {
+    void ensureReady()
+    return dynamic
+  }
+
+  function saveDynamic(value: Partial<DynamicConnections>) {
+    dynamicChanged = true
+    Object.assign(dynamic, sanitizeDynamic({ ...dynamicSnapshot(), ...value }))
+    persist()
+  }
+
+  return { state, dynamicConnections, saveDynamic, connect, disconnect, autoConnect, saved, forget, forgetAll, selectProfiles, saveProfile, ready: ensureReady() }
 }

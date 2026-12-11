@@ -181,6 +181,7 @@ test('the shim lists the tools and forwards calls with the token', async () => {
     assert.deepEqual(names.sort(), [
       'activate_tab',
       'close_tab',
+      'connect',
       'get_active_query',
       'get_active_result',
       'get_ddl',

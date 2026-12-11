@@ -437,11 +437,12 @@ test('the tab tools validate their argument and refuse without exactly one windo
   unsubscribe()
 })
 
-test('the agent can never run the editor, and never picks a connection', async () => {
+test('the agent can never run the editor, and query never picks a connection', async () => {
   const { tools, calls } = setup()
   assert.deepEqual(Object.keys(tools).sort(), [
     'activate_tab',
     'close_tab',
+    'connect',
     'get_active_query',
     'get_active_result',
     'get_ddl',
@@ -573,4 +574,39 @@ test('the AI log mirror is flagged committed only for write batches that changed
   assert.equal((await read.tools.query({ sql: 'SELECT id FROM items' })).ok, true)
   assert.equal(read.events[0].args.committed, false)
   read.unsubscribe()
+})
+
+test('connect validates its arguments before reaching the window', async () => {
+  const { tools, events, unsubscribe } = setup()
+  for (const [args, error] of [
+    [{ port: 5432 }, /"host" is required/],
+    [{ host: 'db', port: 0 }, /"port" must be an integer/],
+    [{ host: 'db', port: '5432' }, /"port" must be an integer/],
+    [{ host: 'db', port: 5432, database: 7 }, /"database" must be a string/],
+  ]) {
+    const result = await tools.connect(args)
+    assert.equal(result.ok, false)
+    assert.match(result.error, error)
+  }
+  assert.deepEqual(events, [])
+  unsubscribe()
+
+  const { tools: lonely } = setup({ bridge: createBridge(20) })
+  const missing = await lonely.connect({ host: 'db', port: 5432 })
+  assert.match(missing.error, /No pgDEV window/)
+})
+
+test('connect forwards host, port and database only, and returns the window answer', async () => {
+  const { tools, bridge, events, unsubscribe } = setup()
+  const pending = tools.connect({ host: ' db.test ', port: 6543, database: 'Pulsar', user: 'x', password: 'y' })
+  const event = await answer(bridge, events, { connected: true, connection: 'u@db.test:6543/Pulsar' })
+  assert.equal(event.action, 'connect')
+  assert.deepEqual(event.args, { host: 'db.test', port: 6543, database: 'Pulsar' })
+  assert.deepEqual(await pending, { ok: true, result: { connected: true, connection: 'u@db.test:6543/Pulsar' } })
+
+  const refused = tools.connect({ host: 'db.test', port: 6543 })
+  const second = await answer(bridge, events, null, 'Dynamic connections are off.')
+  assert.deepEqual(second.args, { host: 'db.test', port: 6543 })
+  assert.deepEqual(await refused, { ok: false, error: 'Dynamic connections are off.' })
+  unsubscribe()
 })

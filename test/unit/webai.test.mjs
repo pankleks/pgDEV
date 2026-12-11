@@ -22,6 +22,11 @@ function setup(overrides = {}) {
     inserted: [],
     closed: [],
     results: {},
+    dynamic: { enabled: true, hosts: ['www.testbridge.com'], database: 'Pulsar', user: 'pulsar_writer', password: 'pw', ssl: false, agentWrite: false },
+    open: { id: 'conn-1', label: 'postgres@localhost:5432/dev', agentWrite: false },
+    busy: false,
+    connects: [],
+    connectError: '',
   }
   let counter = 1
   const deps = {
@@ -70,6 +75,15 @@ function setup(overrides = {}) {
       return true
     },
     activeResult: (key) => state.results[key] ?? null,
+    dynamicConnections: () => state.dynamic,
+    openConnection: () => state.open,
+    databaseBusy: () => state.busy,
+    connect: async (config) => {
+      state.connects.push(config)
+      if (state.connectError) throw new Error(state.connectError)
+      state.open = { id: 'conn-2', label: `${config.user}@${config.host}:${config.port}/${config.database}`, agentWrite: config.agentWrite === true }
+      return { pgVersion: '16.2', agentWrite: config.agentWrite === true }
+    },
     closeTab: (key) => {
       const index = tabs.findIndex((t) => t.key === key)
       if (index === -1) return
@@ -484,4 +498,38 @@ test('a committed agent write is marked in the AI log; reads are not', async () 
   const log = tabs.find((t) => t.aiMirror === true)
   assert.equal(log.content, `SELECT 1\n\n${AI_WRITE_MARKER}\nDELETE FROM items\n\nSELECT 2`)
   assert.match(AI_WRITE_MARKER, /^-- /, 'the marker stays a SQL comment')
+})
+
+test('connect opens an allowed host with the stored credentials and never returns the password', async () => {
+  const { deps, state } = setup()
+  const opened = await applyBridgeAction(deps, { id: '1', action: 'connect', args: { host: 'www.testbridge.com', port: 6543 } })
+  assert.deepEqual(opened, { connected: true, alreadyOpen: false, connection: 'pulsar_writer@www.testbridge.com:6543/Pulsar', pgVersion: '16.2', agentWrite: false })
+  assert.equal(JSON.stringify(opened).includes('pw'), false)
+  assert.deepEqual(state.connects, [{ host: 'www.testbridge.com', port: 6543, database: 'Pulsar', user: 'pulsar_writer', password: 'pw', ssl: false, name: 'AI: www.testbridge.com:6543/Pulsar' }])
+
+  // The same target again is a no-op, even while the window is busy.
+  state.busy = true
+  const again = await applyBridgeAction(deps, { id: '2', action: 'connect', args: { host: 'www.testbridge.com', port: 6543 } })
+  assert.equal(again.alreadyOpen, true)
+  assert.equal(state.connects.length, 1)
+
+  // Another database on the same server is a switch, refused while busy.
+  await assert.rejects(
+    applyBridgeAction(deps, { id: '3', action: 'connect', args: { host: 'www.testbridge.com', port: 6543, database: 'Other' } }),
+    /running query or an open transaction/,
+  )
+  state.busy = false
+  const other = await applyBridgeAction(deps, { id: '4', action: 'connect', args: { host: 'www.testbridge.com', port: 6543, database: 'Other' } })
+  assert.equal(other.connection, 'pulsar_writer@www.testbridge.com:6543/Other')
+})
+
+test('connect refuses when off, for other hosts, and reports connection errors', async () => {
+  const { deps, state } = setup()
+  state.dynamic = { ...state.dynamic, enabled: false }
+  await assert.rejects(applyBridgeAction(deps, { id: '1', action: 'connect', args: { host: 'www.testbridge.com', port: 1 } }), /Dynamic connections are off/)
+  state.dynamic = { ...state.dynamic, enabled: true }
+  await assert.rejects(applyBridgeAction(deps, { id: '2', action: 'connect', args: { host: 'evil.test', port: 1 } }), /not allowed/)
+  assert.deepEqual(state.connects, [])
+  state.connectError = 'password authentication failed'
+  await assert.rejects(applyBridgeAction(deps, { id: '3', action: 'connect', args: { host: 'www.testbridge.com', port: 1 } }), /password authentication failed/)
 })

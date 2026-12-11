@@ -173,8 +173,21 @@ What the agent's `query` can do:
 * Refused statements: transaction control (`BEGIN`, `COMMIT`, `ROLLBACK`, `SAVEPOINT`, `PREPARE TRANSACTION`, …), `SET`/`RESET` (for example `SET ROLE`), `DISCARD`, `COPY`, `DO` blocks, `EXPLAIN ANALYZE` (it executes the statement, which would then be committed; plain `EXPLAIN` works), and the same direct function calls and `U&"…"` names as in read-only mode. PostgreSQL itself refuses statements that cannot run inside a transaction (`VACUUM`, `CREATE DATABASE`, `… CONCURRENTLY`, `ALTER SYSTEM`).
 * The agent reads table data and comments, and stored text can try to steer it (prompt injection). Use this only on development databases. The agent writes with the full privileges of the connection's login, so to limit what it can change, connect with a dedicated low-privilege login. Functions the agent creates and then calls are not checked by the refusal list.
 
+### Dynamic connections
+
+**Settings → AI agent → Dynamic connections** (off by default) lets the agent switch pgDEV to another database with the `connect` tool. The agent passes only `host`, `port` and optionally `database`. pgDEV adds the user and password stored in that section, so the agent never sees or sends credentials:
+
+* **Allowed hosts** is required. A host that is not listed exactly is refused, so the stored password never goes to a host you did not name.
+* **Default database** is used when the agent passes none.
+* **SSL** and **Allow AI writes** apply to every dynamic connection. Allow AI writes works as described above.
+* The password is stored with the connection profiles, using the same OS-backed encryption.
+* A dynamic connection is not saved as a profile and does not become the startup connection. It lasts until you disconnect or close pgDEV. The connection badge shows it as `AI: host:port/database`.
+* Connecting to the target that is already open changes nothing. pgDEV refuses to switch while any tab has a running query or an open transaction.
+
+Example instruction for an agent: *"For environments `www.testbridge.com:XXXX`, call pgDEV `connect` with host `www.testbridge.com` and port `XXX3`."*
+
 Closing pgDEV also stops its MCP helpers so they do not block Windows updates. After reopening pgDEV, reconnect MCP in your client; the saved configuration remains valid.
 
-Read tools: `query`, `get_schema` (optional `schema`/`table` filters; relation lists truncate past 200 entries), `get_ddl` (`type`/`schema`/`name`, plus `oid`/`parent` to pin overloads and constraints), `get_active_result` (the active tab's grids capped like `query`, plus the last 100 Messages lines — so the agent sees the outcome, including errors, of scripts *you* ran; no database access happens here). Editor tools: `get_active_query`, `set_active_query` (`replace`/`append`/`insert`), `open_query_tab`, `list_tabs`, `activate_tab`, `close_tab`.
+Read tools: `query`, `get_schema` (optional `schema`/`table` filters; relation lists truncate past 200 entries), `get_ddl` (`type`/`schema`/`name`, plus `oid`/`parent` to pin overloads and constraints), `get_active_result` (the active tab's grids capped like `query`, plus the last 100 Messages lines — so the agent sees the outcome, including errors, of scripts *you* ran; no database access happens here). Editor tools: `get_active_query`, `set_active_query` (`replace`/`append`/`insert`), `open_query_tab`, `list_tabs`, `activate_tab`, `close_tab`. Connection tool: `connect` (`host`/`port`/`database`, see [Dynamic connections](#dynamic-connections)).
 
 `get_active_result` includes `connectionId`, `profileId` and `connectionName` for the result source (`null` when unknown). For multi-connection runs it reads only the selected connection group. This does **not** change where `query`, `get_schema` or `get_ddl` execute: they still use the main active connection, which may differ from the displayed result's source.

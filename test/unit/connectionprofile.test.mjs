@@ -3,7 +3,7 @@ import assert from 'node:assert/strict'
 import { sourceLoader } from '../lib/load.mjs'
 
 const load = sourceLoader()
-const { configOf, profileName, duplicateName, migrateProfiles } = await load('web/lib/connectionprofile.ts')
+const { configOf, profileName, duplicateName, migrateProfiles, sanitizeDynamic, dynamicTarget, parseHosts } = await load('web/lib/connectionprofile.ts')
 
 test('profile names are trimmed, unique ignoring case, and independent of connection details', () => {
   const profiles = migrateProfiles([
@@ -43,4 +43,28 @@ test('the AI write opt-in survives profile handling in both forms; the removed a
   assert.equal(configOf({ host: 'h', agentWrite: true }).agentWrite, true)
   assert.equal('agentWrite' in configOf({ host: 'h', agentWrite: false }), false)
   assert.equal(migrateProfiles([{ label: 'l', host: 'h', agentWrite: true }])[0].agentWrite, true)
+})
+
+test('dynamic connection settings are sanitized and default to off', () => {
+  assert.deepEqual(sanitizeDynamic(undefined), { enabled: false, hosts: [], database: '', user: '', password: '', ssl: false, agentWrite: false })
+  assert.deepEqual(sanitizeDynamic({ enabled: 'yes', hosts: [' DB.Test ', 'db.test', 3], user: ' u ', agentWrite: 1 }),
+    { enabled: false, hosts: ['db.test'], database: '', user: 'u', password: '', ssl: false, agentWrite: false })
+  assert.deepEqual(parseHosts('a.test, B.test\n a.test  c'), ['a.test', 'b.test', 'c'])
+})
+
+test('a dynamic target joins agent host/port/database with the stored credentials', () => {
+  const settings = sanitizeDynamic({ enabled: true, hosts: ['www.testbridge.com'], database: 'Pulsar', user: 'pulsar_writer', password: 'pw' })
+  assert.deepEqual(dynamicTarget(settings, { host: 'WWW.testbridge.com', port: 6543 }),
+    { host: 'www.testbridge.com', port: 6543, database: 'Pulsar', user: 'pulsar_writer', password: 'pw', ssl: false })
+  assert.equal(dynamicTarget(settings, { host: 'www.testbridge.com', port: 6543, database: 'Other' }).database, 'Other')
+  assert.equal(dynamicTarget({ ...settings, agentWrite: true }, { host: 'www.testbridge.com', port: 1 }).agentWrite, true)
+
+  assert.throws(() => dynamicTarget({ ...settings, enabled: false }, { host: 'www.testbridge.com', port: 1 }), /Dynamic connections are off/)
+  // The stored password must never reach a host the user did not list.
+  assert.throws(() => dynamicTarget(settings, { host: 'evil.test', port: 1 }), /not allowed.*www\.testbridge\.com/)
+  assert.throws(() => dynamicTarget(settings, { host: 'sub.www.testbridge.com', port: 1 }), /not allowed/)
+  assert.throws(() => dynamicTarget({ ...settings, hosts: [] }, { host: 'www.testbridge.com', port: 1 }), /No hosts are allowed/)
+  assert.throws(() => dynamicTarget(settings, { host: 'www.testbridge.com', port: 70000 }), /"port"/)
+  assert.throws(() => dynamicTarget({ ...settings, database: '' }, { host: 'www.testbridge.com', port: 1 }), /"database" is required/)
+  assert.throws(() => dynamicTarget({ ...settings, user: '' }, { host: 'www.testbridge.com', port: 1 }), /No user/)
 })

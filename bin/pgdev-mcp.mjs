@@ -144,8 +144,10 @@ const server = new McpServer(
   {
     instructions:
       'pgDEV is a PostgreSQL desktop IDE; work on the connection it has ' +
-      'open (there is no way to list or choose connections, and database tools fail while nothing is ' +
-      'connected). `query` runs read-only statements (SELECT, WITH, VALUES, TABLE, SHOW and EXPLAIN) ' +
+      'open (there is no way to list saved connections, and database tools fail while nothing is ' +
+      'connected). When the user allowed dynamic connections in pgDEV, `connect` opens host, port ' +
+      'and database with the user and password stored in pgDEV (allowed hosts only; nothing is ' +
+      'saved). `query` runs read-only statements (SELECT, WITH, VALUES, TABLE, SHOW and EXPLAIN) ' +
       'unless the user enabled "Allow AI writes" on the open connection: then `query` also runs DML and ' +
       'DDL, each call in one transaction that is committed when every statement succeeds and rolled ' +
       'back entirely on any error (transaction control, SET/RESET, DISCARD, COPY, DO and EXPLAIN ' +
@@ -313,6 +315,26 @@ server.registerTool(
     },
   },
   handler('close_tab'),
+)
+
+server.registerTool(
+  'connect',
+  {
+    title: 'Open a dynamic connection',
+    description:
+      'Switch pgDEV to a database by host, port and database. The user and password come from ' +
+      'Settings → AI agent → Dynamic connections in pgDEV; you never pass credentials. Refused unless ' +
+      'the user enabled dynamic connections, when the host is not in the allowed list, or while the ' +
+      'pgDEV window has a running query or open transaction. Nothing is saved: the connection lasts ' +
+      'until the user disconnects or pgDEV closes. Connecting to the target that is already open ' +
+      'changes nothing. The result says whether the agent may write there (agentWrite).',
+    inputSchema: {
+      host: z.string().describe('Database host name'),
+      port: z.number().int().min(1).max(65535).describe('Database port'),
+      database: z.string().optional().describe('Database name; defaults to the one set in pgDEV'),
+    },
+  },
+  handler('connect'),
 )
 
 server.registerResource(

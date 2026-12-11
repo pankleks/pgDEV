@@ -16,6 +16,8 @@ export interface StoredConnections {
   saved: unknown
   last: unknown
   selectedIds?: string[]
+  /** Settings → AI agent → Dynamic connections (holds a password). */
+  dynamic?: unknown
 }
 
 export interface StoredAppState {
@@ -46,8 +48,8 @@ function write(kind: 'settings' | 'connections' | 'pinnedFiles' | 'session', val
 }
 
 export const saveSettings = (value: unknown): Promise<void> => write('settings', value)
-export const saveConnections = (saved: unknown, last: unknown, selectedIds: string[]): Promise<void> =>
-  write('connections', { saved, last, selectedIds })
+export const saveConnections = (saved: unknown, last: unknown, selectedIds: string[], dynamic: unknown): Promise<void> =>
+  write('connections', { saved, last, selectedIds, dynamic })
 export async function savePinnedFiles(pins: StoredPinnedFile[]): Promise<boolean> {
   await write('pinnedFiles', pins)
   return true

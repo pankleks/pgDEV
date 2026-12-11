@@ -10,6 +10,10 @@
 // user, who runs it. Only when the active connection's profile has "Allow AI
 // writes" does `query` also write: one transaction per call, committed when
 // every statement succeeds (runAgentWriteBatch).
+//
+// `connect` never carries credentials: the window joins the agent's host, port
+// and database to the user and password from Settings, and refuses hosts the
+// user did not allow.
 
 import type { MappedData, BatchOutcome } from '../queryexec.js'
 import type { AiActiveResult, AiLimits, AiResultGrid, AiTabList, SchemaData } from '../schema-types.js'
@@ -58,6 +62,7 @@ interface ActiveQuery {
 const MAX_RELATIONS = 200
 /** Only the tail of a tab's message list travels to the agent. */
 const MAX_MESSAGES = 100
+const CONNECT_TIMEOUT_MS = 45000
 const NOT_CONNECTED =
   'pgDEV is not connected to a database. Open a connection in pgDEV, then ask again.'
 
@@ -397,6 +402,31 @@ export function createAiTools(deps: AiDeps): Record<string, AiTool> {
   }
 
   /**
+   * Dynamic connection (Settings → AI agent): the window joins the agent's
+   * host, port and database to the user and password stored in pgDEV, after
+   * checking the feature flag and the allowed hosts. Nothing is saved.
+   */
+  async function connect(args: Record<string, unknown>): Promise<AiToolResult> {
+    const host = asString(args.host)?.trim()
+    if (!host) return fail('"host" is required.')
+    const port = args.port
+    if (typeof port !== 'number' || !Number.isInteger(port) || port < 1 || port > 65535) {
+      return fail('"port" must be an integer from 1 to 65535.')
+    }
+    if (args.database !== undefined && typeof args.database !== 'string') return fail('"database" must be a string.')
+    const database = asString(args.database)?.trim() || undefined
+    const problem = windowError(bridge)
+    if (problem) return fail(problem)
+    try {
+      // Opening a pool can take the 10 s connect timeout plus the schema load.
+      const connected = await bridge.request('connect', { host, port, ...(database ? { database } : {}) }, CONNECT_TIMEOUT_MS)
+      return { ok: true, result: connected }
+    } catch (err) {
+      return fail(messageOf(err))
+    }
+  }
+
+  /**
    * The tabs the agent opened: the page resolves keys and titles among those
    * only, so user tabs are never listed, activated or closed.
    */
@@ -448,5 +478,6 @@ export function createAiTools(deps: AiDeps): Record<string, AiTool> {
     list_tabs: listTabs,
     activate_tab: activateTab,
     close_tab: closeTab,
+    connect,
   }
 }

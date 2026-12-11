@@ -6,6 +6,7 @@ import { useConnection } from './connection'
 import { releaseTab, useResults, multiResults } from './results'
 import { useSettings } from './settings'
 import { useTabs } from './tabs'
+import { useToast } from './toast'
 import { desktop } from '../lib/desktop'
 
 export { AI_TAB_TITLE, applyBridgeAction }
@@ -79,6 +80,20 @@ export function useAi() {
             exported: g.exported?.rows,
           })),
         }
+      },
+      dynamicConnections: () => conn.dynamicConnections(),
+      openConnection: () => ({ id: conn.state.id, label: conn.state.label, agentWrite: conn.state.agentWrite }),
+      databaseBusy: () =>
+        Object.values(results.state.byTab).some((r) => r.running || r.loadingMore || r.transactionOpen) ||
+        Object.values(multiResults.state.byTab).some((group) => group.entries.some((entry) => entry.connecting)),
+      connect: async (config) => {
+        // Not saved and not remembered as the last connection: it lasts until
+        // the user disconnects or pgDEV closes.
+        if (!await conn.connect(config, false, true)) {
+          throw new Error(conn.state.error || 'The connection was not opened (another connect was in progress or the switch was cancelled).')
+        }
+        useToast().show(`AI agent connected to ${config.name.replace(/^AI: /, '')}`)
+        return { pgVersion: conn.state.pgVersion, agentWrite: conn.state.agentWrite }
       },
     }
   }
